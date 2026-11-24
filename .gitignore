@@ -1,0 +1,33 @@
+# Credenciales y entorno
+.env
+.env.*
+*.pem
+*.key
+
+# Python y entornos virtuales
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# Dependencias locales (MCP / Node)
+node_modules/
+
+# Memoria personal, bases de datos y archivos temporales de audio
+*memoria*.json
+*aprendizaje*.json
+db_memoria/
+db_aprendizaje/
+*.db
+*.sqlite3
+*.wav
+*.mp3
+*.ogg
+
+# Editores y sistema
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
