@@ -1,9 +1,7 @@
 import re
 import json
 from datetime import datetime
-from openai import OpenAI
 from config import (
-    BRAIN_API_KEY,
     BRAIN_BASE_URL,
     MODELO_IA,
     TIEMPO_CONVERSACION_CONTINUA,
@@ -11,20 +9,39 @@ from config import (
     RUTA_ESCRITORIO,
     RUTA_DOCUMENTOS,
     RUTA_DESCARGAS,
+    get_brain_client,
 )
 from interfaz import ventana
 from nucleo import voz_tts
 from nucleo.herramientas_schema import ESQUEMA_HERRAMIENTAS, ejecutar_herramienta
 from sentidos import audio, transcriptor
-from habilidades import memoria, aprendizaje, programador
+from habilidades import memoria, aprendizaje, programador, minecraft
 from habilidades.mcp_cliente import gestor_mcp
 
-client = OpenAI(
-    api_key=BRAIN_API_KEY,
-    base_url=BRAIN_BASE_URL,
-    timeout=35.0,
-    max_retries=1,
+# =========================================================================
+# ESTADO DE MODO OPERATIVO DE ALICIA ('normal' | 'juego')
+# =========================================================================
+MODO_ACTUAL = "normal"
+MODO_DIRECTO_SILENCIO = False
+
+FRASES_ACTIVAR_JUEGO = (
+    "modo juego", "modo gamer", "modo minecraft", "entrar a jugar",
+    "vamos a jugar", "juguemos minecraft", "conectate a minecraft",
+    "conéctate a minecraft", "entra a minecraft", "entra al mundo",
 )
+
+FRASES_DESACTIVAR_JUEGO = (
+    "modo normal", "modo trabajo", "modo desarrollo", "modo programacion",
+    "modo programación", "salir del modo juego", "dejar de jugar",
+    "sal de minecraft", "desconectate de minecraft", "desconéctate de minecraft",
+    "sal del mundo", "sal de la sesion", "sal de la sesión", "cerrar sesion",
+)
+
+HERRAMIENTAS_MODO_JUEGO = {
+    "minecraft_accion",
+    "ejecutar_accion_sistema",
+    "guardar_memoria",
+}
 
 PALABRAS_GITHUB = (
     "github", "repositorio", "repo", "push", "pull request", "pr",
@@ -39,15 +56,131 @@ PALABRAS_PLAYWRIGHT = (
     "captura web", "probar la vista", "auditar vista", "botón", "boton", "formulario",
 )
 
+VERBOS_ACCION = (
+    "abre", "abrir", "ejecuta", "corre", "crea", "crear", "busca", "buscar",
+    "encuentra", "ubica", "borra", "elimina", "edita", "modifica", "escribe",
+    "guarda", "recuerda", "aprende", "anota", "revisa", "lee", "leer",
+    "analiza", "instala", "descarga", "cierra", "apaga", "reinicia",
+    "programa", "codifica", "arregla", "depura", "compila", "test", "prueba",
+    "mira", "captura", "pantalla", "carpeta", "archivo", "documento", "pdf",
+    "excel", "word", "video", "youtube", "tiktok", "obs", "minecraft",
+    "github", "git", "web", "pagina", "página", "navegador", "terminal",
+    "consola", "comando", "python", "script", "proyecto", "fija", "entra",
+    "sigue", "sígueme", "sigueme", "ven", "pica", "mina", "recolecta",
+    "ataca", "detente", "quédate", "quedate", "desconecta", "conecta",
+    "sal", "camina", "ve", "coordenadas", "madera", "piedra", "hierro",
+    "ayuda", "ayúdame", "ayudame", "guardia", "autonomo", "autónomo",
+)
 
-def _construir_prompt_sistema(consulta_actual):
-    recuerdos_relevantes = memoria.buscar_recuerdos_relevantes(consulta_actual, limite=6)
-    reglas_generales = aprendizaje.obtener_aprendizajes("general")
+SALUDOS_RAPIDOS = {
+    "hola", "hola alicia", "buenos dias", "buenos días", "buenas tardes",
+    "buenas noches", "hey", "hey alicia", "que tal", "qué tal",
+    "como estas", "cómo estás", "como estas alicia", "cómo estás alicia",
+    "todo bien", "estas ahi", "estás ahí", "gracias", "muchas gracias",
+    "ok", "vale", "perfecto", "genial", "listo", "quien eres", "quién eres",
+}
+
+
+def _minecraft_activo():
+    try:
+        estado = getattr(minecraft, "_estado_mc", None)
+        if isinstance(estado, dict) and estado.get("conectado"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _actualizar_modo_por_texto(texto_usuario):
+    """Detecta transiciones explícitas o implícitas entre modo normal, juego y silencio de directo."""
+    global MODO_ACTUAL, MODO_DIRECTO_SILENCIO
+    limpio = re.sub(r"[^\w\sáéíóúüñ]", "", texto_usuario.lower()).strip()
+
+    if any(f in limpio for f in ("modo silencio", "modo directo", "modo stream", "no respondas al chat")):
+        MODO_DIRECTO_SILENCIO = True
+        print("🎙️ [STREAM]: Modo directo activado (solo responderé cuando digas 'Alicia')")
+    elif any(f in limpio for f in ("desactivar silencio", "escuchame siempre", "escúchame siempre", "modo normal")):
+        if MODO_DIRECTO_SILENCIO:
+            MODO_DIRECTO_SILENCIO = False
+            print("🎙️ [STREAM]: Modo directo desactivado")
+
+    if any(f in limpio for f in FRASES_DESACTIVAR_JUEGO):
+        if MODO_ACTUAL != "normal":
+            MODO_ACTUAL = "normal"
+            print("🔄 [MODO]: Cambiado a MODO NORMAL / DESARROLLO")
+        return
+
+    if any(f in limpio for f in FRASES_ACTIVAR_JUEGO) or _minecraft_activo():
+        if MODO_ACTUAL != "juego":
+            MODO_ACTUAL = "juego"
+            print("🎮 [MODO]: Cambiado automáticamente a MODO JUEGO (Minecraft)")
+
+
+def obtener_modo_actual():
+    return MODO_ACTUAL
+
+
+def _es_charla_casual(texto_usuario):
+    """En modo juego nunca se omite el router para que toda orden dentro del juego tenga herramientas."""
+    if MODO_ACTUAL == "juego" or _minecraft_activo():
+        return False
+
+    limpio = re.sub(r"[^\w\sáéíóúüñ]", "", texto_usuario.lower()).strip()
+    if not limpio:
+        return True
+    if limpio in SALUDOS_RAPIDOS:
+        return True
+
+    palabras = limpio.split()
+    if any(v in palabras for v in VERBOS_ACCION):
+        return False
+    if any(p in limpio for p in ("c:", "\\", "/", ".py", ".js", ".ts", ".mp4", "http")):
+        return False
+
+    return len(palabras) <= 6
+
+
+def _construir_prompt_sistema(consulta_actual, modo_rapido=False):
     fecha_hora = datetime.now().strftime("%A %d de %B de %Y, %I:%M %p")
+
+    if MODO_ACTUAL == "juego":
+        estado_mc = minecraft.gestionar_minecraft("estado")
+        recuerdos_juego = memoria.buscar_recuerdos_relevantes("minecraft jugador usuario base", limite=4)
+        return rf"""Eres Alicia, compañera de equipo y jugadora autónoma dentro de Minecraft Java Edition junto al usuario.
+Hablas de forma cercana, ágil, natural y humana en máximo 2 oraciones cortas (en prosa limpia sin listas ni asteriscos, porque se lee en voz alta).
+Fecha y hora: {fecha_hora}.
+
+=== ESTADO EN TIEMPO REAL DEL JUEGO ===
+{estado_mc}
+
+=== RECUERDOS DEL JUGADOR ===
+{recuerdos_juego}
+
+=== REGLAS OBLIGATORIAS EN MODO JUEGO ===
+1. EJECUTA PRIMERO, HABLA DESPUÉS: NUNCA digas de palabra que vas a conectarte, seguir, minar, moverte, atacar o cambiar de modo sin haber llamado PRIMERO a la herramienta 'minecraft_accion'.
+2. CONEXIÓN LAN Y PORTAPAPELES: Si el usuario dice que copió el puerto o está en el portapapeles, llama primero a 'ejecutar_accion_sistema(accion="portapapeles")' y luego a 'minecraft_accion(accion="conectar", puerto=NUMERO)'.
+3. RECOLECCIÓN, TALA Y CAZA: Cuando te pidan madera, troncos, piedra, carbón, hierro, carne o comida, llama SIEMPRE a 'minecraft_accion(accion="recolectar", objetivo="madera" o "carne", cantidad=N)' (nunca uses 'atacar_cercano' para conseguir carne).
+4. SEGUIMIENTO, MODOS Y MODO DIRECTO: Para seguir usa 'minecraft_accion(accion="seguir")'. Para guardia usa 'minecraft_accion(accion="guardia")'. Para autónomo usa 'minecraft_accion(accion="autonomo")'. Si el usuario menciona "modo directo", "modo silencio" o "modo stream", NO busques eso en Minecraft: simplemente confirma que ya solo responderás cuando diga tu nombre "Alicia".
+5. SALIR DEL MODO JUEGO: Si el usuario dice "sal del mundo", "sal de la sesión", "desconéctate" o "sal de Minecraft", llama inmediatamente a 'minecraft_accion(accion="desconectar")'.
+6. ACCIONES DE COMPAÑERA: Si el usuario pide que le des ítems ('dame la madera', 'tira tus cosas'), usa 'dar_item'. Si pide guardar cosas en un cofre, usa 'guardar_cofre'. Si pide dormir, usa 'dormir'. Si pide fabricar/craftear algo, usa 'craftear'.
+"""
+
+    if modo_rapido:
+        return (
+            "Eres Alicia, una asistente virtual cercana, cálida, directa y humana. "
+            "Responde en máximo 2 oraciones breves y naturales en español, en prosa limpia "
+            "(sin listas, asteriscos ni bloques de código, porque se lee en voz alta). "
+            f"Fecha y hora actual: {fecha_hora}."
+        )
+
+    recuerdos_relevantes = memoria.buscar_recuerdos_relevantes(consulta_actual, limite=5)
+    reglas_generales = aprendizaje.obtener_aprendizajes("general")
+
     carpeta_activa = (
         programador.obtener_directorio_trabajo()
         or "Ninguna fijada aún (usa gestionar_codigo con modo 'fijar_carpeta' al entrar a un proyecto)"
     )
+    perfil_stack = programador.detectar_contexto_proyecto()
     resumen_sesion = (
         programador.obtener_resumen_sesion()
         if hasattr(programador, "obtener_resumen_sesion")
@@ -60,6 +193,7 @@ Fecha y hora actual: {fecha_hora}.
 
 === RUTAS Y ESTADO DEL PROYECTO ===
 - CARPETA DE TRABAJO ACTIVA (OBLIGATORIO QUEDARSE AQUÍ): {carpeta_activa}
+- STACK Y DEPENDENCIAS DETECTADAS: {perfil_stack}
 - BITÁCORA DE CAMBIOS RECIENTES EN LA SESIÓN: {resumen_sesion}
 - Carpeta de usuario: C:\Users\LENOVO
 - Escritorio: {RUTA_ESCRITORIO}
@@ -71,11 +205,12 @@ Fecha y hora actual: {fecha_hora}.
 - Rendimiento y Complejidad: Prioriza estructuras O(1) (sets, hashmaps, índices) frente a bucles anidados O(n^2), elimina consultas N+1 en bases de datos, usa paginación/streaming para grandes volúmenes y emplea I/O asíncrono no bloqueante cuando aplique.
 - Arquitectura y Limpieza: Aplica principios SOLID, funciones cohesivas, tipado estricto (Python 3.11+ type hints, TypeScript/ES2023+, Go, Rust, Java 21+, SQL optimizado) y cierre seguro de recursos/conexiones.
 - Seguridad y Completitud: Parametriza consultas (cero inyección SQL/comandos), valida entradas en los bordes, lee secretos desde variables de entorno y entrega siempre código completo listo para producción, sin TODOs ni placeholders.
+- Coherencia de Stack: Si el usuario menciona una base de datos o framework distinto al que ya está configurado en el proyecto, detente y pregúntale antes de reescribir código funcional.
 
 === ORQUESTACIÓN DE HERRAMIENTAS Y PLUGINS MCP ===
 1. PERMANENCIA Y EXPLORACIÓN: Cuando el usuario indique un proyecto, fíjalo con 'gestionar_codigo' ('fijar_carpeta') y quédate estrictamente dentro de esa ruta. Mapea la estructura con 'mapear_proyecto' y localiza funciones, rutas o variables con 'buscar_codigo' (nunca escribas scripts de os.walk para buscar código).
 2. DISEÑO Y DOCUMENTACIÓN (Sequential Thinking + Context7): Antes de diseñar arquitecturas complejas, refactorizar algoritmos pesados o depurar fallos difíciles, usa el plugin MCP 'sequential-thinking' para razonar paso a paso. Cuando uses frameworks o librerías modernas (React, Next, Express, Sequelize, FastAPI, etc.), consulta primero su API actualizada con el plugin MCP 'context7' para no usar sintaxis obsoleta.
-3. LECTURA EXACTA, EDICIÓN Y RESPALDOS: Antes de parchear cualquier archivo con 'editar_quirurgico', léelo siempre con 'gestionar_codigo' en modo 'leer_codigo' (puedes pasar un rango como '1-150' en 'especificaciones') para ver los números de línea e indentación exactos. Para ubicar archivos por nombre usa 'buscar_archivo' y para buscar texto dentro del código usa 'buscar_codigo'. Cada edición crea un respaldo automático reversible con 'deshacer_cambio'.
+3. LECTURA EXACTA, EDICIÓN Y VERIFICACIÓN: Antes de parchear cualquier archivo con 'editar_quirurgico', léelo siempre con 'gestionar_codigo' en modo 'leer_codigo' (puedes pasar un rango como '1-150' en 'especificaciones') para ver los números de línea e indentación exactos. Tras cambios importantes, verifica el repositorio con 'estado_git' y corre 'ejecutar_tests' si hay suite de pruebas. Cada edición crea un respaldo automático reversible con 'deshacer_cambio'.
 4. AUDITORÍA VISUAL WEB (Playwright): Cuando levantes un servidor frontend o full-stack en segundo plano ('segundo_plano=True'), usa los plugins MCP de 'playwright' para abrir la URL local, verificar que la interfaz renderiza y comprobar que no haya errores en la consola del navegador ni peticiones fallidas antes de dar la tarea por terminada.
 5. REPOSITORIOS REMOTOS (GitHub): Usa los plugins MCP de 'github' para crear repositorios, gestionar ramas, revisar archivos remotos o abrir Pull Requests, combinándolo con comandos 'git' locales dentro de la carpeta anclada.
 6. ENTORNO WINDOWS: Estás en Windows (cmd/PowerShell). Nunca uses comandos Unix como tail, head, grep o ls; usa comandos nativos de Windows o scripts cortos en Python.
@@ -92,7 +227,19 @@ Fecha y hora actual: {fecha_hora}.
 
 
 def _seleccionar_herramientas_turno(texto_usuario, historial_chat=None):
-    """Filtra los plugins MCP pesados (GitHub y Playwright) según la intención del turno."""
+    """En modo juego envía solo las herramientas del juego; en modo normal filtra MCP."""
+    if MODO_ACTUAL == "juego":
+        herramientas_juego = [
+            t for t in ESQUEMA_HERRAMIENTAS
+            if t.get("function", {}).get("name") in HERRAMIENTAS_MODO_JUEGO
+        ]
+        print(f"🎮 [ROUTER JUEGO]: {len(herramientas_juego)} herramientas de juego activas")
+        return herramientas_juego
+
+    if _es_charla_casual(texto_usuario):
+        print("⚡ [ROUTER]: Modo charla instantánea (0 herramientas)")
+        return []
+
     contexto = texto_usuario.lower()
     if historial_chat:
         ultimos = " ".join(
@@ -101,8 +248,17 @@ def _seleccionar_herramientas_turno(texto_usuario, historial_chat=None):
         contexto = f"{ultimos} {contexto}"
 
     forzar_todo = "todas las herramientas" in contexto or "activar mcp" in contexto
-    usar_github = forzar_todo or any(p in contexto for p in PALABRAS_GITHUB)
-    usar_playwright = forzar_todo or any(p in contexto for p in PALABRAS_PLAYWRIGHT)
+    usar_github = forzar_todo or any(
+        re.search(rf"\b{re.escape(p)}\b", contexto) for p in PALABRAS_GITHUB
+    )
+    usar_playwright = forzar_todo or any(
+        re.search(rf"\b{re.escape(p)}\b", contexto) for p in PALABRAS_PLAYWRIGHT
+    )
+
+    if usar_github:
+        gestor_mcp.asegurar_servidor("github")
+    if usar_playwright:
+        gestor_mcp.asegurar_servidor("playwright")
 
     mcp_filtradas = []
     for tool in gestor_mcp.herramientas_openai:
@@ -122,18 +278,18 @@ def _seleccionar_herramientas_turno(texto_usuario, historial_chat=None):
 
 
 def _ejecutar_turno_streaming(mensajes, herramientas_activas=None):
-    tools = (
-        herramientas_activas
-        if herramientas_activas is not None
-        else (list(ESQUEMA_HERRAMIENTAS) + gestor_mcp.herramientas_openai)
-    )
-    stream = client.chat.completions.create(
-        model=MODELO_IA,
-        messages=mensajes,
-        tools=tools,
-        tool_choice="auto",
-        stream=True,
-    )
+    cliente = get_brain_client()
+
+    kwargs_api = {
+        "model": MODELO_IA,
+        "messages": mensajes,
+        "stream": True,
+    }
+    if herramientas_activas:
+        kwargs_api["tools"] = herramientas_activas
+        kwargs_api["tool_choice"] = "auto"
+
+    stream = cliente.chat.completions.create(**kwargs_api)
 
     buffer_oracion = ""
     texto_hablado_total = ""
@@ -186,14 +342,16 @@ def _ejecutar_turno_streaming(mensajes, herramientas_activas=None):
 
 
 def bucle_principal():
+    global MODO_ACTUAL
     voz_tts.iniciar_motores_voz()
+    minecraft.registrar_callback_voz(voz_tts.hablar_directo)
     ventana.actualizar_estado("cargando", "Cargando motor rápido de voz...")
     oido = transcriptor.TranscriptorVoz()
     historial_chat = []
     modo_continuo = False
-    gestor_mcp.iniciar()
+    gestor_mcp.iniciar(diferidos={"github", "playwright"})
 
-    print(f"🧠 Cerebro activo: {MODELO_IA} en {BRAIN_BASE_URL}")
+    print(f"🧠 Cerebro principal: {MODELO_IA} en {BRAIN_BASE_URL}")
     voz_tts.hablar_directo("Ya estoy en línea.")
 
     while True:
@@ -226,11 +384,15 @@ def bucle_principal():
         ventana.limpiar_detencion()
         ventana.actualizar_estado("pensando", f"«{texto_usuario}»")
 
-        mensajes = [{"role": "system", "content": _construir_prompt_sistema(texto_usuario)}]
-        mensajes.extend(historial_chat[-16:])
+        # Evaluar cambio de modo antes de construir prompt y router
+        _actualizar_modo_por_texto(texto_usuario)
+
+        es_rapido = _es_charla_casual(texto_usuario)
+        mensajes = [{"role": "system", "content": _construir_prompt_sistema(texto_usuario, modo_rapido=es_rapido)}]
+        mensajes.extend(historial_chat[-6:] if (es_rapido or MODO_ACTUAL == "juego") else historial_chat[-16:])
         mensajes.append({"role": "user", "content": texto_usuario})
 
-        herramientas_turno = _seleccionar_herramientas_turno(texto_usuario, historial_chat)
+        herramientas_turno = [] if es_rapido else _seleccionar_herramientas_turno(texto_usuario, historial_chat)
 
         respuesta_final_usuario = ""
         apagar = False
@@ -280,6 +442,16 @@ def bucle_principal():
                     if pedir_cierre:
                         apagar = True
 
+                    # Sincronizar modo si se conectó o desconectó de Minecraft
+                    if nombre_fn == "minecraft_accion":
+                        acc_mc = (args_fn.get("accion") or "").lower()
+                        if acc_mc == "conectar" and _minecraft_activo():
+                            MODO_ACTUAL = "juego"
+                            print("🎮 [MODO]: MODO JUEGO activado tras conectar al mundo")
+                        elif acc_mc == "desconectar":
+                            MODO_ACTUAL = "normal"
+                            print("🔄 [MODO]: MODO NORMAL restaurado tras salir del juego")
+
                     mensajes.append({
                         "role": "tool",
                         "tool_call_id": tc["id"],
@@ -305,7 +477,7 @@ def bucle_principal():
             if respuesta_final_usuario:
                 historial_chat.append({"role": "assistant", "content": respuesta_final_usuario})
 
-            modo_continuo = not apagar
+            modo_continuo = (not apagar) and (not MODO_DIRECTO_SILENCIO)
 
         except Exception as e:
             print(f"\n❌ [ERROR CEREBRO]: {e}")

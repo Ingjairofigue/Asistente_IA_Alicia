@@ -37,3 +37,7 @@ logs/
 .idea/
 Thumbs.db
 desktop.ini
+
+# Avatar 3D (modelos pesados)
+avatar/*.vrm
+avatar/*.vroid

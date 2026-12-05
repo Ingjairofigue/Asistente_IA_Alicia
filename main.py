@@ -1,3 +1,11 @@
+import sys
+import os
+
+if sys.stdout is None:
+    sys.stdout = open(os.path.join(os.path.dirname(__file__), "alicia_inicio.log"), "w", encoding="utf-8", buffering=1)
+if sys.stderr is None:
+    sys.stderr = sys.stdout
+
 import os
 import sys
 import threading

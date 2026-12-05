@@ -11,6 +11,13 @@ from PIL import Image, ImageGrab, ImageDraw, ImageFont
 from openai import OpenAI
 import config
 
+try:
+    import uiautomation as auto
+    USA_UIA_NATIVO = True
+except ImportError:
+    auto = None
+    USA_UIA_NATIVO = False
+
 # Activar conciencia de DPI para que captura, UI Automation y clic coincidan 1:1 en pantallas 125%/150%
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -28,6 +35,18 @@ DWMWA_EXTENDED_FRAME_BOUNDS = 9
 
 # Caché en memoria del modelo Gemini validado en tu cuenta
 _MODELO_GEMINI_ACTIVO = None
+
+TIPOS_UI_VALIDOS = {
+    "ButtonControl": "Button",
+    "EditControl": "Edit",
+    "TabItemControl": "TabItem",
+    "MenuItemControl": "MenuItem",
+    "HyperlinkControl": "Hyperlink",
+    "CheckBoxControl": "CheckBox",
+    "RadioButtonControl": "RadioButton",
+    "ComboBoxControl": "ComboBox",
+    "ListItemControl": "ListItem",
+}
 
 
 def _obtener_titulo_ventana(hwnd):
@@ -78,12 +97,48 @@ def obtener_ventana_objetivo():
     return 0, "Escritorio", (0, 0, ancho, alto)
 
 
-def obtener_controles_ui(max_controles=65):
-    """Extrae controles interactivos de la ventana activa con sus coordenadas exactas mediante UI Automation."""
-    hwnd, titulo, _ = obtener_ventana_objetivo()
-    if not hwnd:
-        return {"ventana": titulo, "controles": []}
+def _obtener_controles_ui_nativo(hwnd, titulo, max_controles):
+    """Recorre el árbol UI Automation en memoria (< 60ms) sin lanzar subprocesos PowerShell."""
+    controles = []
+    with auto.UIAutomationInitializerInThread():
+        raiz = auto.ControlFromHandle(hwnd)
+        if not raiz:
+            return {"ventana": titulo, "controles": []}
 
+        cola = [(raiz, 0)]
+        visitados = 0
+        while cola and len(controles) < max_controles and visitados < 900:
+            actual, prof = cola.pop(0)
+            visitados += 1
+            try:
+                tipo_raw = actual.ControlTypeName
+                if tipo_raw in TIPOS_UI_VALIDOS and not actual.IsOffscreen:
+                    rect = actual.BoundingRectangle
+                    w = rect.right - rect.left
+                    h = rect.bottom - rect.top
+                    if w >= 6 and h >= 6:
+                        nombre = " ".join((actual.Name or "").split())
+                        auto_id = " ".join((actual.AutomationId or "").split())
+                        etiqueta = nombre or auto_id
+                        if etiqueta:
+                            controles.append({
+                                "tipo": TIPOS_UI_VALIDOS[tipo_raw],
+                                "nombre": etiqueta,
+                                "x": int(rect.left + w / 2),
+                                "y": int(rect.top + h / 2),
+                                "w": int(w),
+                                "h": int(h),
+                            })
+                if prof < 10:
+                    for hijo in actual.GetChildren():
+                        cola.append((hijo, prof + 1))
+            except Exception:
+                continue
+
+    return {"ventana": titulo, "controles": controles}
+
+
+def _obtener_controles_ui_powershell(hwnd, titulo, max_controles):
     script_ps = f"""
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
@@ -148,6 +203,21 @@ def obtener_controles_ui(max_controles=65):
         return {"ventana": titulo, "controles": datos}
     except Exception:
         return {"ventana": titulo, "controles": []}
+
+
+def obtener_controles_ui(max_controles=65):
+    """Extrae controles interactivos de la ventana activa con sus coordenadas exactas mediante UI Automation."""
+    hwnd, titulo, _ = obtener_ventana_objetivo()
+    if not hwnd:
+        return {"ventana": titulo, "controles": []}
+
+    if USA_UIA_NATIVO:
+        try:
+            return _obtener_controles_ui_nativo(hwnd, titulo, max_controles)
+        except Exception:
+            pass
+
+    return _obtener_controles_ui_powershell(hwnd, titulo, max_controles)
 
 
 def _dibujar_cuadricula_calibrada(img, offset_x, offset_y, escala):

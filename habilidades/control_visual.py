@@ -327,9 +327,10 @@ def interactuar_pantalla(accion="clic", objetivo="", texto="", presionar_enter=F
             return f"⌨️ Atajo ejecutado: {combo}."
         return f"⚠️ No pude ejecutar el atajo '{combo}'."
 
-    if acc == "scroll":
+    if acc in ("scroll", "desplazar_arriba", "desplazar_abajo"):
         ref = f"{objetivo} {texto}".lower()
-        delta = 450 if any(w in ref for w in ("arriba", "subir", "up")) else -450
+        es_arriba = acc == "desplazar_arriba" or any(w in ref for w in ("arriba", "subir", "up"))
+        delta = 450 if es_arriba else -450
         if USA_PYAUTOGUI:
             pyautogui.scroll(delta)
         else:
@@ -357,6 +358,13 @@ def interactuar_pantalla(accion="clic", objetivo="", texto="", presionar_enter=F
             coords = vision.localizar_elemento_visual(objetivo)
             if coords:
                 metodo = "visión calibrada"
+
+    if acc == "mover":
+        if not coords:
+            return f"⚠️ No logré localizar '{objetivo}' para mover el cursor."
+        x, y, etiqueta = coords
+        _mover_raton(x, y)
+        return f"🖱️ Cursor movido a {etiqueta} ({x}, {y}) vía {metodo}."
 
     if acc == "escribir":
         destino = ""

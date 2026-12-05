@@ -1,46 +1,14 @@
 import os
 import re
 import json
-from openai import OpenAI
 import docx
 from docx.shared import Pt
 import openpyxl
 from openpyxl.styles import Font
-from config import DEEPSEEK_KEY, DEEPSEEK_URL, MODELO_IA, BASE_DIR, RUTA_ESCRITORIO, RUTA_DOCUMENTOS, RUTA_DESCARGAS
+from config import MODELO_IA, get_brain_client
+from nucleo.rutas import resolver_ruta_archivo
 from habilidades.aprendizaje import obtener_aprendizajes
 
-def resolver_ruta_archivo(referencia, buscar_existente=False):
-    ref = referencia.strip().strip('"').strip("'")
-    if os.path.isabs(ref):
-        return ref
-
-    ref_norm = ref.replace("\\", "/")
-    partes = ref_norm.split("/", 1)
-    mapa = {
-        "escritorio": RUTA_ESCRITORIO, "desktop": RUTA_ESCRITORIO,
-        "documentos": RUTA_DOCUMENTOS, "documents": RUTA_DOCUMENTOS,
-        "descargas": RUTA_DESCARGAS, "downloads": RUTA_DESCARGAS,
-        "alis": BASE_DIR, "proyecto": BASE_DIR,
-    }
-    if len(partes) == 2 and partes[0].lower() in mapa:
-        return os.path.join(mapa[partes[0].lower()], partes[1])
-
-    if buscar_existente:
-        nombre_buscar = ref.lower()
-        carpetas = [RUTA_ESCRITORIO, RUTA_DOCUMENTOS, RUTA_DESCARGAS, BASE_DIR]
-        for carpeta in carpetas:
-            candidato = os.path.join(carpeta, ref)
-            if os.path.exists(candidato):
-                return candidato
-        for carpeta in carpetas:
-            if not os.path.exists(carpeta):
-                continue
-            for arch in os.listdir(carpeta):
-                ruta_cand = os.path.join(carpeta, arch)
-                if nombre_buscar in arch.lower() and os.path.isfile(ruta_cand):
-                    return ruta_cand
-
-    return os.path.join(RUTA_ESCRITORIO, ref)
 
 def _convertir_valor_excel(val_str):
     s = val_str.strip()
@@ -65,6 +33,7 @@ def _convertir_valor_excel(val_str):
         pass
     return s
 
+
 def _leer_archivo(ruta):
     ext = os.path.splitext(ruta)[1].lower()
     if ext == ".docx":
@@ -87,12 +56,14 @@ def _leer_archivo(ruta):
         with open(ruta, "r", encoding="utf-8", errors="replace") as f:
             return f.read()
 
+
 def _agregar_negritas_word(parrafo, texto):
     for parte in re.split(r'(\*\*.*?\*\*)', texto):
         if parte.startswith("**") and parte.endswith("**") and len(parte) > 4:
             parrafo.add_run(parte[2:-2]).bold = True
         else:
             parrafo.add_run(parte)
+
 
 def _escribir_archivo(ruta, contenido):
     os.makedirs(os.path.dirname(os.path.abspath(ruta)), exist_ok=True)
@@ -158,6 +129,7 @@ def _escribir_archivo(ruta, contenido):
         with open(ruta, "w", encoding="utf-8") as f:
             f.write(contenido)
 
+
 def gestionar_archivo(modo, especificacion):
     if "|" in especificacion:
         ref_archivo, instruccion = [x.strip() for x in especificacion.split("|", 1)]
@@ -197,7 +169,7 @@ def gestionar_archivo(modo, especificacion):
 
     reglas_aprendidas = obtener_aprendizajes("archivos")
 
-    client = OpenAI(api_key=DEEPSEEK_KEY, base_url=DEEPSEEK_URL)
+    client = get_brain_client()
     prompt = (
         f"Archivo: {os.path.basename(ruta)}\n"
         f"Instrucción: {instruccion}\n"
@@ -211,9 +183,9 @@ def gestionar_archivo(modo, especificacion):
             model=MODELO_IA,
             messages=[
                 {"role": "system", "content": "Eres un generador preciso de archivos. Respondes solo en JSON válido."},
-                {"role": "user", "content": prompt}
+                {"role": "user", "content": prompt},
             ],
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
         )
         datos = json.loads(resp.choices[0].message.content)
         contenido = datos.get("contenido", "")

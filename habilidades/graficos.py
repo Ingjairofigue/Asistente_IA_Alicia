@@ -1,7 +1,6 @@
 import os
 import re
 import json
-from openai import OpenAI
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.chart import BarChart, LineChart, PieChart, AreaChart, Reference
@@ -11,14 +10,15 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import docx
 from docx.shared import Inches
-from config import DEEPSEEK_KEY, DEEPSEEK_URL, MODELO_IA, MODELO_RAZONADOR
-from habilidades.archivos import resolver_ruta_archivo
+from config import MODELO_IA, get_brain_client
+from nucleo.rutas import resolver_ruta_archivo
 from habilidades.aprendizaje import obtener_aprendizajes
 
 PALETA_COLORES = ["#38bdf8", "#818cf8", "#f472b6", "#34d399", "#fbbf24", "#a78bfa"]
 
+
 def _extraer_json(texto):
-    """Extrae JSON válido incluso si el modelo razonador añade bloques markdown."""
+    """Extrae JSON válido incluso si el modelo añade bloques markdown."""
     texto = texto.strip()
     try:
         return json.loads(texto)
@@ -27,6 +27,7 @@ def _extraer_json(texto):
         if match:
             return json.loads(match.group(0))
         raise ValueError("No se pudo interpretar la estructura JSON de los datos.")
+
 
 def _limpiar_y_desaturar_datos(spec):
     """Ordena, limita a máximo 6 categorías (Top 5 + Otros) y acorta textos largos."""
@@ -57,7 +58,6 @@ def _limpiar_y_desaturar_datos(spec):
         except (ValueError, TypeError, IndexError):
             pass
 
-    # Regla anti-saturación: máximo 6 filas (Top 5 + Otros) si no es serie cronológica
     if orden != "ninguno" and len(filas) > 6:
         top5 = filas[:5]
         resto = filas[5:]
@@ -73,6 +73,7 @@ def _limpiar_y_desaturar_datos(spec):
     spec["encabezados"] = encabezados
     spec["filas"] = filas
     return spec
+
 
 def _construir_excel_con_graficos(ruta, spec):
     """Crea un libro con hoja 'Dashboard' ejecutiva (sin cuadrícula) y hoja 'Datos'."""
@@ -90,7 +91,6 @@ def _construir_excel_con_graficos(ruta, spec):
     if not encabezados or not filas:
         raise ValueError("Faltan encabezados o filas de datos para graficar.")
 
-    # Escribir tabla limpia en hoja Datos
     ws_datos.append(encabezados)
     for cell in ws_datos[1]:
         cell.font = Font(bold=True, color="FFFFFF")
@@ -104,7 +104,6 @@ def _construir_excel_con_graficos(ruta, spec):
         max_len = max((len(str(c.value or "")) for c in col), default=10)
         ws_datos.column_dimensions[col[0].column_letter].width = min(max_len + 5, 32)
 
-    # Título ejecutivo en Dashboard
     ws_dash["B2"] = spec.get("titulo_documento", "Panel Visual de Datos")
     ws_dash["B2"].font = Font(size=16, bold=True, color="0F172A")
     if spec.get("resumen"):
@@ -114,7 +113,7 @@ def _construir_excel_con_graficos(ruta, spec):
     num_filas = len(filas) + 1
     cats_ref = Reference(ws_datos, min_col=1, min_row=2, max_row=num_filas)
 
-    graficas = spec.get("graficas", [])[:4]  # Máximo 4 gráficas para mantener claridad
+    graficas = spec.get("graficas", [])[:4]
     fila_actual = 5
 
     for idx_g, g in enumerate(graficas):
@@ -126,7 +125,7 @@ def _construir_excel_con_graficos(ruta, spec):
             chart = PieChart()
             chart.dataLabels = DataLabelList()
             chart.dataLabels.showPercent = True
-            chart.dataLabels.showCatName = False  # Evita saturación; los nombres van en la leyenda
+            chart.dataLabels.showCatName = False
             chart.dataLabels.showVal = False
             chart.legend.position = "r"
         elif "linea" in tipo or "línea" in tipo or "line" in tipo:
@@ -165,7 +164,6 @@ def _construir_excel_con_graficos(ruta, spec):
 
         chart.set_categories(cats_ref)
 
-        # Cuadrícula amplia de 2 columnas sin solapamiento
         letra_celda = "B" if (idx_g % 2 == 0) else "N"
         ws_dash.add_chart(chart, f"{letra_celda}{fila_actual}")
 
@@ -173,6 +171,7 @@ def _construir_excel_con_graficos(ruta, spec):
             fila_actual += 26
 
     wb.save(ruta)
+
 
 def _construir_imagen_matplotlib(ruta_img, spec):
     os.makedirs(os.path.dirname(os.path.abspath(ruta_img)), exist_ok=True)
@@ -200,10 +199,10 @@ def _construir_imagen_matplotlib(ruta_img, spec):
         etiqueta_serie = encabezados[c_idx - 1] if c_idx <= len(encabezados) else "Valor"
 
         if "pastel" in tipo or "pie" in tipo or "torta" in tipo:
-            wedges, _, autotexts = ax.pie(
+            wedges, _, _ = ax.pie(
                 valores, autopct="%1.1f%%",
                 colors=PALETA_COLORES[:len(categorias)], startangle=140,
-                pctdistance=0.75, textprops={"color": "#f8fafc", "fontsize": 9, "fontweight": "bold"}
+                pctdistance=0.75, textprops={"color": "#f8fafc", "fontsize": 9, "fontweight": "bold"},
             )
             ax.legend(wedges, categorias, loc="center left", bbox_to_anchor=(1, 0.5), frameon=False)
         elif "horizontal" in tipo:
@@ -233,6 +232,7 @@ def _construir_imagen_matplotlib(ruta_img, spec):
     plt.savefig(ruta_img, facecolor=fig.get_facecolor(), bbox_inches="tight")
     plt.close(fig)
 
+
 def _construir_word_con_grafico(ruta_docx, spec):
     ruta_temp_img = ruta_docx + "_temp_chart.png"
     _construir_imagen_matplotlib(ruta_temp_img, spec)
@@ -259,6 +259,7 @@ def _construir_word_con_grafico(ruta_docx, spec):
     doc.save(ruta_docx)
     if os.path.exists(ruta_temp_img):
         os.remove(ruta_temp_img)
+
 
 def _editar_graficos_excel(ruta, instruccion):
     wb = openpyxl.load_workbook(ruta)
@@ -315,6 +316,7 @@ def _editar_graficos_excel(ruta, instruccion):
     os.startfile(ruta)
     return f"Gráfica actualizada en '{os.path.basename(ruta)}'."
 
+
 def gestionar_grafico(modo, especificacion):
     if "|" in especificacion:
         ref_archivo, instruccion = [x.strip() for x in especificacion.split("|", 1)]
@@ -355,7 +357,7 @@ def gestionar_grafico(modo, especificacion):
 
     reglas_aprendidas = obtener_aprendizajes("graficos")
 
-    client = OpenAI(api_key=DEEPSEEK_KEY, base_url=DEEPSEEK_URL)
+    client = get_brain_client()
     prompt = f"""Diseña un conjunto de datos y visualizaciones limpias, minimalistas y fáciles de leer (cero saturación visual):
 Petición del usuario: {instruccion}
 
@@ -390,17 +392,14 @@ Criterios de diseño limpio:
 4. Usa "ordenar": "ninguno" SOLO si el eje X es tiempo (meses, años, días); en el resto usa "descendente".
 """
     try:
-        print("🧠 Pensando diseño de gráficas con motor razonador...")
-        try:
-            resp = client.chat.completions.create(
-                model=MODELO_RAZONADOR,
-                messages=[{"role": "user", "content": prompt}]
-            )
-        except Exception:
-            resp = client.chat.completions.create(
-                model=MODELO_IA,
-                messages=[{"role": "user", "content": prompt}]
-            )
+        resp = client.chat.completions.create(
+            model=MODELO_IA,
+            messages=[
+                {"role": "system", "content": "Eres un analista de datos experto. Respondes estrictamente en JSON válido."},
+                {"role": "user", "content": prompt},
+            ],
+            response_format={"type": "json_object"},
+        )
 
         spec = _extraer_json(resp.choices[0].message.content)
         spec = _limpiar_y_desaturar_datos(spec)

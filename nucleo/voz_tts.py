@@ -1,4 +1,5 @@
 import os
+import glob
 import time
 import queue
 import tempfile
@@ -15,6 +16,16 @@ if not pygame.mixer.get_init():
 cola_texto = queue.Queue()
 cola_audio = queue.Queue()
 _motores_iniciados = False
+
+
+def _limpiar_temporales_antiguos():
+    """Elimina audios MP3 huérfanos en %TEMP% de ejecuciones anteriores."""
+    patron = os.path.join(tempfile.gettempdir(), "alicia_tts_*.mp3")
+    for ruta in glob.glob(patron):
+        try:
+            os.remove(ruta)
+        except Exception:
+            pass
 
 
 def detener_voz():
@@ -118,6 +129,7 @@ def iniciar_motores_voz():
     if _motores_iniciados:
         return
     _motores_iniciados = True
+    _limpiar_temporales_antiguos()
     threading.Thread(target=_worker_sintesis, daemon=True).start()
     threading.Thread(target=_worker_reproductor, daemon=True).start()
 

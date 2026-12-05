@@ -2,7 +2,8 @@ import os
 import re
 import subprocess
 from config import BASE_DIR, RUTA_ESCRITORIO, RUTA_DOCUMENTOS, RUTA_DESCARGAS
-from habilidades.programador import normalizar_ruta_usuario, fijar_directorio_trabajo, obtener_directorio_trabajo
+from nucleo.rutas import normalizar_ruta_usuario
+from habilidades.programador import fijar_directorio_trabajo, obtener_directorio_trabajo
 
 RUTA_USUARIO = os.path.expanduser("~")
 
@@ -18,6 +19,7 @@ COMANDOS_BLOQUEADOS = (
     r"\btaskkill\s+/f\s+/im\s+(explorer|svchost|wininit|csrss)",
     r"\btaskkill\b.*(?:/im\s+python|python\.exe)",
 )
+
 
 def _resolver_directorio_trabajo(directorio):
     activo = obtener_directorio_trabajo()
@@ -36,12 +38,14 @@ def _resolver_directorio_trabajo(directorio):
 
     return None
 
+
 def _es_comando_seguro(comando):
     cmd_lower = comando.strip().lower()
     for patron in COMANDOS_BLOQUEADOS:
         if re.search(patron, cmd_lower):
             return False, f"Comando bloqueado por política de seguridad ({patron})."
     return True, ""
+
 
 def ejecutar_comando_dev(comando, directorio="", timeout_seg=45, segundo_plano=False):
     seguro, motivo = _es_comando_seguro(comando)
@@ -53,11 +57,9 @@ def ejecutar_comando_dev(comando, directorio="", timeout_seg=45, segundo_plano=F
         activo = obtener_directorio_trabajo() or BASE_DIR
         return f"❌ No encontré la carpeta '{directorio}'. Permanezco dentro de '{activo}'."
 
-    # WHY: Si aún no hay carpeta activa y entramos a un proyecto externo, queda anclada automáticamente
     if not obtener_directorio_trabajo() and os.path.abspath(cwd) != os.path.abspath(BASE_DIR):
         fijar_directorio_trabajo(cwd)
 
-    # WHY: Impide que Git escale hacia C:\Users\LENOVO\.git y confunda el repositorio del proyecto
     env = os.environ.copy()
     env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(cwd))
 
@@ -71,7 +73,7 @@ def ejecutar_comando_dev(comando, directorio="", timeout_seg=45, segundo_plano=F
                 cwd=cwd,
                 shell=True,
                 env=env,
-                creationflags=flags
+                creationflags=flags,
             )
             return f"🚀 Proceso iniciado en segundo plano (PID {proc.pid}) dentro de '{cwd}': {comando}"
 
@@ -84,7 +86,7 @@ def ejecutar_comando_dev(comando, directorio="", timeout_seg=45, segundo_plano=F
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=min(int(timeout_seg), 90)
+            timeout=min(int(timeout_seg), 90),
         )
 
         stdout = (proceso.stdout or "").strip()

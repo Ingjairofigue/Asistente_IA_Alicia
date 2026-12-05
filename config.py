@@ -1,5 +1,10 @@
 import os
 import glob
+import httpx
+from openai import OpenAI
+
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_HUB_VERBOSITY", "error")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -66,10 +71,17 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "")
 
-# --- CEREBRO PRINCIPAL (DeepSeek) ---
+# --- CEREBRO PRINCIPAL (DeepSeek / OpenAI-compatible) ---
 BRAIN_API_KEY = os.getenv("BRAIN_API_KEY") or DEEPSEEK_API_KEY or OPENAI_API_KEY
 BRAIN_BASE_URL = os.getenv("BRAIN_BASE_URL", "https://api.deepseek.com/v1")
+DEEPSEEK_KEY = BRAIN_API_KEY
+DEEPSEEK_URL = BRAIN_BASE_URL
 MODELO_IA = os.getenv("MODELO_IA", "deepseek-chat")
+MODELO_RAZONADOR = os.getenv("MODELO_RAZONADOR", "deepseek-reasoner")
+
+# --- CEREBRO LOCAL GRATUITO (Ollama para Modo Charla) ---
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
 
 # --- VISIÓN DINÁMICA (Conectada automáticamente a GEMINI_KEY) ---
 VISION_API_KEY = os.getenv("VISION_API_KEY") or GEMINI_API_KEY or OPENAI_API_KEY
@@ -83,6 +95,26 @@ MODELO_VISION = os.getenv("MODELO_VISION") or (
     if GEMINI_API_KEY and not os.getenv("MODELO_VISION")
     else ""
 )
+
+# --- CLIENTE HTTP PERSISTENTE (Pool de conexiones con Keep-Alive) ---
+_BRAIN_CLIENT = None
+
+
+def get_brain_client():
+    global _BRAIN_CLIENT
+    if _BRAIN_CLIENT is None:
+        http_client = httpx.Client(
+            timeout=httpx.Timeout(45.0, connect=10.0),
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
+        _BRAIN_CLIENT = OpenAI(
+            api_key=BRAIN_API_KEY,
+            base_url=BRAIN_BASE_URL,
+            http_client=http_client,
+            max_retries=1,
+        )
+    return _BRAIN_CLIENT
+
 
 # --- AUDIO Y RECONOCIMIENTO DE VOZ ---
 SAMPLE_RATE = 16000

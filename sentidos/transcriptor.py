@@ -5,11 +5,11 @@ import numpy as np
 from faster_whisper import WhisperModel
 import config
 
-# Diccionario de corrección fonética para términos técnicos y herramientas de Alicia
+# Diccionario de corrección fonética para términos técnicos y comandos de Minecraft
 CORRECCIONES_TECNICAS = [
     (r"\b(?:hit|kit|jit)\s+(init|status|add|commit|push|pull|clone|branch|checkout|merge|log|diff|remote)\b", r"git \1"),
     (r"\brepositorio\s+(?:hit|kit|jit)\b", "repositorio git"),
-    (r"\b(?:importa\s*papeles|porta\s*papeles)\b", "portapapeles"),
+    (r"\b(?:importa\s*papeles|porta\s*papeles|tuerto\s+que\s+te\s+dejan\s+el\s+portapapeles)\b", "portapapeles"),
     (r"\b(?:roden|fronend|front\s+end)\b", "frontend"),
     (r"\b(?:bakend|baquen|back\s+end)\b", "backend"),
     (r"\b(?:paiton|payton)\b", "Python"),
@@ -28,6 +28,14 @@ CORRECCIONES_TECNICAS = [
     (r"\b(?:doker|docker)\b", "Docker"),
     (r"\b(?:ese\s+cu\s+ele)\b", "SQL"),
     (r"\b(?:eme\s+ce\s+pe)\b", "MCP"),
+    # Correcciones frecuentes en Minecraft
+    (r"\b(?:tiga\s*me|siga\s*me|sigan[eé]|sigue\s*me)\b", "sígueme"),
+    (r"\b(?:recoleta|polecta|pol[eé]cta|marricoletarma)\b", "recolecta"),
+    (r"\b(?:maera|mayora)\b", "madera"),
+    (r"\b(?:lettale|tale\s+de)\b", "tala"),
+    (r"\b(?:conten\s+modo|ponte\s+en\s+modo)\b", "ponte en modo"),
+    (r"\b(?:modo\s+direct)\b", "modo directo"),
+    (r"\b(?:maincra|maincraf|minecraf)\b", "Minecraft"),
 ]
 
 ALUCINACIONES_WHISPER = (
@@ -39,12 +47,13 @@ ALUCINACIONES_WHISPER = (
     "mbc 뉴스",
 )
 
-PROMPT_TECNICO_BASE = (
-    "Alicia, carpeta de trabajo, fijar carpeta, portapapeles, proyecto, "
-    "git, git init, git status, git add, git commit, git push, GitHub, "
-    "Python, pytest, FastAPI, Flask, Node, npm, npx, Express, Sequelize, "
-    "React, TypeScript, JSON, .env, .gitignore, localhost, Docker, SQL, "
-    "MCP, Context7, Sequential Thinking, Playwright, Render, Vercel."
+PROMPT_GENERAL_Y_JUEGO = (
+    "Alicia, Minecraft, puerto LAN, portapapeles, conéctate, sígueme, ven acá, "
+    "modo juego, modo directo, modo guardia, modo autónomo, quieto, detente, "
+    "tala madera, recolecta madera, troncos, piedra, carbón, hierro, diamante, "
+    "consigue carne, comida, vaca, cerdo, oveja, pollo, dame la madera, dame todo, "
+    "guarda en el cofre, ve a dormir, craftea tablones, palos, pico, espada, "
+    "sal del mundo, sal de Minecraft, HyruleTube, git, GitHub, Python, proyecto."
 )
 
 
@@ -57,8 +66,9 @@ def _normalizar_terminos_tecnicos(texto):
 
 class TranscriptorVoz:
     def __init__(self):
-        # 'small' en int8 con todos los hilos CPU responde en ~0.5s manteniendo precisión técnica
-        modelo = os.getenv("WHISPER_MODEL", getattr(config, "WHISPER_MODEL", "small"))
+        # Forzar 'small' (si config.py tenía 'base', lo subimos a 'small' para alta precisión en español)
+        modelo_cfg = os.getenv("WHISPER_MODEL", getattr(config, "WHISPER_MODEL", "small"))
+        modelo = "small" if modelo_cfg in ("tiny", "base") else modelo_cfg
         dispositivo = os.getenv("WHISPER_DEVICE", getattr(config, "WHISPER_DEVICE", "cpu"))
         compute = os.getenv("WHISPER_COMPUTE_TYPE", getattr(config, "WHISPER_COMPUTE_TYPE", "int8"))
         hilos_cpu = max(4, os.cpu_count() or 4)
@@ -91,23 +101,23 @@ class TranscriptorVoz:
         if isinstance(audio_input, np.ndarray) and audio_input.size == 0:
             return ""
 
-        prompt = prompt_extra or PROMPT_TECNICO_BASE
+        prompt = prompt_extra or PROMPT_GENERAL_Y_JUEGO
         try:
             segmentos, _ = self.modelo.transcribe(
                 audio_input,
                 language="es",
-                beam_size=1,
-                best_of=1,
+                beam_size=2 if not modo_rapido else 1,
+                best_of=2 if not modo_rapido else 1,
                 temperature=0.0,
                 condition_on_previous_text=False,
                 without_timestamps=True,
                 initial_prompt=prompt,
                 vad_filter=True,
                 vad_parameters={
-                    "threshold": 0.30,
-                    "min_speech_duration_ms": 100,
-                    "min_silence_duration_ms": 350,
-                    "speech_pad_ms": 200,
+                    "threshold": 0.28,
+                    "min_speech_duration_ms": 90,
+                    "min_silence_duration_ms": 420,
+                    "speech_pad_ms": 250,
                 },
             )
 

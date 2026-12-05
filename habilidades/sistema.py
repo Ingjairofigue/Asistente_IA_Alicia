@@ -4,7 +4,7 @@ import subprocess
 import urllib.parse
 import webbrowser
 import pyautogui
-from habilidades.archivos import resolver_ruta_archivo
+from nucleo.rutas import resolver_ruta_archivo
 
 def indexar_programas():
     programas = {}

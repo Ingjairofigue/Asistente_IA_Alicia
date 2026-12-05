@@ -1,14 +1,11 @@
 pygame 2.6.1 (SDL 2.28.4, Python 3.11.9)
 Hello from the pygame community. https://www.pygame.org/contribute.html
-Cargando faster-whisper (small, int8, 20 hilos)...
-🧠 Cerebro activo: deepseek-chat en https://api.deepseek.com/v1
+Cargando faster-whisper (base, int8, 20 hilos)...
+🧠 Cerebro principal: deepseek-chat en https://api.deepseek.com/v1
 🌸 Alicia: Ya estoy en línea.
-GitHub MCP Server running on stdio
-🔌 [MCP]: Servidor 'github' conectado (26 herramientas).
-🔌 [MCP]: Servidor 'playwright' conectado (25 herramientas).
-Sequential Thinking MCP Server running on stdio
-🔌 [MCP]: Servidor 'sequential-thinking' conectado (1 herramientas).
-Context7 Documentation MCP Server v4.7.3 running on stdio
-🔌 [MCP]: Servidor 'context7' conectado (2 herramientas).
 
 🟢 Listo. Di 'Alicia' para despertarme... (umbral micro: 55)
+Sequential Thinking MCP Server running on stdio
+🔌 [MCP]: Servidor 'sequential-thinking' conectado (1 herramientas).
+Context7 Documentation MCP Server v4.9.2 running on stdio
+🔌 [MCP]: Servidor 'context7' conectado (2 herramientas).

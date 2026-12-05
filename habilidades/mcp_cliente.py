@@ -25,11 +25,13 @@ class GestorMCP:
         self.hilo = None
         self.exit_stack = None
         self.sesiones = {}
+        self.servidores_config = {}
+        self.en_conexion = set()
         self.herramientas_openai = []
         self.mapa_rutas = {}  # nombre_openai -> (servidor, nombre_real_mcp)
         self._iniciado = False
 
-    def iniciar(self):
+    def iniciar(self, diferidos=None):
         if self._iniciado:
             return
         self._iniciado = True
@@ -42,26 +44,58 @@ class GestorMCP:
             return
 
         with open(RUTA_CONFIG_MCP, "r", encoding="utf-8") as f:
-            config = json.load(f)
+            config_data = json.load(f)
 
-        servidores = {
+        self.servidores_config = {
             nombre: cfg
-            for nombre, cfg in config.get("mcpServers", {}).items()
+            for nombre, cfg in config_data.get("mcpServers", {}).items()
             if cfg.get("enabled", False)
         }
-        if not servidores:
+        if not self.servidores_config:
             return
+
+        diferidos_set = set(diferidos or [])
+        inmediatos = {
+            nombre: cfg
+            for nombre, cfg in self.servidores_config.items()
+            if nombre not in diferidos_set
+        }
 
         def _correr_loop():
             self.loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self.loop)
-            self.loop.run_until_complete(self._conectar_servidores(servidores))
+            self.exit_stack = AsyncExitStack()
+            if inmediatos:
+                self.loop.run_until_complete(self._conectar_servidores(inmediatos))
             self.loop.run_forever()
 
         self.hilo = threading.Thread(target=_correr_loop, daemon=True)
         self.hilo.start()
 
+    def asegurar_servidor(self, nombre_srv):
+        """Conecta bajo demanda un servidor MCP diferido si aún no está activo."""
+        if (
+            not MCP_DISPONIBLE
+            or nombre_srv in self.sesiones
+            or nombre_srv in self.en_conexion
+            or nombre_srv not in self.servidores_config
+            or not self.loop
+        ):
+            return
+
+        cfg = self.servidores_config[nombre_srv]
+        futuro = asyncio.run_coroutine_threadsafe(
+            self._conectar_un_servidor(nombre_srv, cfg), self.loop
+        )
+        try:
+            futuro.result(timeout=32)
+        except Exception as e:
+            print(f"⚠️ [MCP]: Error activando bajo demanda '{nombre_srv}': {e}")
+
     async def _conectar_un_servidor(self, nombre_srv, cfg):
+        if nombre_srv in self.sesiones or nombre_srv in self.en_conexion:
+            return
+        self.en_conexion.add(nombre_srv)
         try:
             env_completo = os.environ.copy()
             for k, v in cfg.get("env", {}).items():
@@ -71,12 +105,12 @@ class GestorMCP:
             params = StdioServerParameters(
                 command=comando,
                 args=cfg.get("args", []),
-                env=env_completo
+                env=env_completo,
             )
 
             read_stream, write_stream = await asyncio.wait_for(
                 self.exit_stack.enter_async_context(stdio_client(params)),
-                timeout=30
+                timeout=30,
             )
             sesion = await self.exit_stack.enter_async_context(
                 ClientSession(read_stream, write_stream)
@@ -87,6 +121,8 @@ class GestorMCP:
             respuesta_tools = await sesion.list_tools()
             for tool in respuesta_tools.tools:
                 nombre_limpio = re.sub(r"[^a-zA-Z0-9_-]", "_", f"mcp__{nombre_srv}__{tool.name}")[:64]
+                if nombre_limpio in self.mapa_rutas:
+                    continue
                 raw_schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None)
                 schema = dict(raw_schema) if raw_schema else {"type": "object", "properties": {}}
                 schema.setdefault("type", "object")
@@ -98,15 +134,16 @@ class GestorMCP:
                     "function": {
                         "name": nombre_limpio,
                         "description": f"[Plugin MCP {nombre_srv}] {tool.description or tool.name}",
-                        "parameters": schema
-                    }
+                        "parameters": schema,
+                    },
                 })
             print(f"🔌 [MCP]: Servidor '{nombre_srv}' conectado ({len(respuesta_tools.tools)} herramientas).")
         except Exception as e:
             print(f"⚠️ [MCP]: No se pudo iniciar '{nombre_srv}': {e}")
+        finally:
+            self.en_conexion.discard(nombre_srv)
 
     async def _conectar_servidores(self, servidores):
-        self.exit_stack = AsyncExitStack()
         tareas = [
             self._conectar_un_servidor(nombre_srv, cfg)
             for nombre_srv, cfg in servidores.items()

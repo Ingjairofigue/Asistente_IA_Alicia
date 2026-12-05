@@ -70,7 +70,10 @@ class _FlujoMicrofono:
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self.stream:
             try:
-                self.stream.stop()
+                if USA_SOUNDDEVICE:
+                    self.stream.stop()
+                else:
+                    self.stream.stop_stream()
                 self.stream.close()
             except Exception:
                 pass
@@ -98,8 +101,8 @@ def _preparar_audio_memoria(chunks):
     audio_f -= np.mean(audio_f)
 
     pico_actual = float(np.max(np.abs(audio_f)))
-    if pico_actual >= 100.0:
-        ganancia = min(23000.0 / pico_actual, 8.0)
+    if pico_actual >= 140.0:
+        ganancia = min(24000.0 / pico_actual, 8.0)
         if ganancia > 1.05:
             audio_f = np.clip(audio_f * ganancia, -32767.0, 32767.0)
 
@@ -107,13 +110,13 @@ def _preparar_audio_memoria(chunks):
 
 
 def _calibrar_umbral(mic, segundos=0.25):
-    num_chunks = max(4, int(segundos * 1000 / CHUNK_MS))
+    num_chunks = max(6, int(segundos * 1000 / CHUNK_MS))
     niveles = [_calcular_rms(mic.leer_chunk()) for _ in range(num_chunks)]
-    ruido_base = float(np.percentile(niveles, 50))
-    return max(55.0, min(ruido_base * 1.85, 850.0))
+    ruido_base = float(np.percentile(niveles, 55))
+    return max(110.0, min(ruido_base * 2.0, 950.0))
 
 
-def _esperar_fin_locucion(pausa_post_voz=0.55, max_espera=15.0):
+def _esperar_fin_locucion(pausa_post_voz=0.35, max_espera=15.0):
     """Espera a que la cola de voz termine de sonar para no pisar la ventana ni grabar eco."""
     ventana = _obtener_ventana()
     inicio = time.time()
@@ -135,26 +138,26 @@ def _esperar_fin_locucion(pausa_post_voz=0.55, max_espera=15.0):
         if ocupado:
             silencio_continuo = 0.0
         else:
-            silencio_continuo += 0.04
+            silencio_continuo += 0.03
             if silencio_continuo >= pausa_post_voz:
                 break
-        time.sleep(0.04)
+        time.sleep(0.03)
 
 
-def grabar_audio_usuario(timeout_inicio=8.0, pausa_fin=0.65, max_duracion=25.0):
-    """Graba una orden del usuario con corte rápido tras pausa y visualización en vivo."""
+def grabar_audio_usuario(timeout_inicio=8.0, pausa_fin=0.75, max_duracion=25.0):
+    """Graba una orden del usuario tolerando pausas naturales al hablar."""
     ventana = _obtener_ventana()
-    _esperar_fin_locucion(pausa_post_voz=0.55)
+    _esperar_fin_locucion(pausa_post_voz=0.35)
 
     if hasattr(ventana, "debe_detener") and ventana.debe_detener():
         return None
 
     ventana.actualizar_estado("escuchando", "Te sigo escuchando...")
-    timeout_real = max(float(timeout_inicio or 8.0), 8.0)
+    timeout_real = max(float(timeout_inicio or 7.5), 3.5)
 
-    chunks_preroll = int(330 / CHUNK_MS)
+    chunks_preroll = int(420 / CHUNK_MS)
     max_chunks_silencio_fin = int(pausa_fin * 1000 / CHUNK_MS)
-    min_chunks_voz = int(150 / CHUNK_MS)
+    min_chunks_voz = int(240 / CHUNK_MS)
 
     with _FlujoMicrofono() as mic:
         umbral = _calibrar_umbral(mic, segundos=0.20)
@@ -190,7 +193,7 @@ def grabar_audio_usuario(timeout_inicio=8.0, pausa_fin=0.65, max_duracion=25.0):
                     return None
             else:
                 grabacion.append(chunk)
-                if rms >= umbral * 0.75:
+                if rms >= umbral * 0.72:
                     chunks_voz += 1
                     chunks_silencio = 0
                 else:
@@ -209,20 +212,24 @@ def grabar_audio_usuario(timeout_inicio=8.0, pausa_fin=0.65, max_duracion=25.0):
 
 
 def esperar_wake_word(oido):
-    """Escucha en segundo plano hasta detectar 'Alicia' (solo o con orden directa)."""
+    """Escucha en segundo plano hasta detectar 'Alicia' (solo o con orden directa completa)."""
     ventana = _obtener_ventana()
-    _esperar_fin_locucion(pausa_post_voz=0.55)
+    _esperar_fin_locucion(pausa_post_voz=0.35)
     ventana.actualizar_estado("esperando", "Di 'Alicia' cuando me necesites.")
 
-    chunks_preroll = int(330 / CHUNK_MS)
-    max_chunks_silencio = int(480 / CHUNK_MS)
-    min_chunks_voz = int(150 / CHUNK_MS)
-    max_chunks_frase = int(7500 / CHUNK_MS)
+    chunks_preroll = int(420 / CHUNK_MS)
+    max_chunks_silencio = int(650 / CHUNK_MS)
+    min_chunks_voz = int(210 / CHUNK_MS)
+    max_chunks_frase = int(9500 / CHUNK_MS)
 
-    prompt_wake = "Alicia, hola Alicia, oye Alicia, revisa, crea, abre, busca, git, carpeta."
+    prompt_wake = (
+        "Alicia, hola Alicia, oye Alicia, Minecraft, puerto LAN, portapapeles, "
+        "sígueme, ven acá, recolecta madera, tala madera, consigue carne, dame la madera, "
+        "modo juego, modo directo, modo guardia, sal del mundo, git, carpeta, proyecto."
+    )
 
     with _FlujoMicrofono() as mic:
-        umbral = _calibrar_umbral(mic, segundos=0.25)
+        umbral = _calibrar_umbral(mic, segundos=0.22)
         print(f"\n🟢 Listo. Di 'Alicia' para despertarme... (umbral micro: {int(umbral)})", flush=True)
 
         preroll = deque(maxlen=chunks_preroll)
@@ -243,7 +250,7 @@ def esperar_wake_word(oido):
             if not hablando:
                 preroll.append(chunk)
                 if rms < umbral:
-                    umbral = max(50.0, min(850.0, umbral * 0.995 + (rms * 1.85) * 0.005))
+                    umbral = max(110.0, min(950.0, umbral * 0.995 + (rms * 2.0) * 0.005))
                 if rms >= umbral:
                     hablando = True
                     buffer_frase = list(preroll)
@@ -251,7 +258,7 @@ def esperar_wake_word(oido):
                     chunks_silencio = 0
             else:
                 buffer_frase.append(chunk)
-                if rms >= umbral * 0.75:
+                if rms >= umbral * 0.72:
                     chunks_voz += 1
                     chunks_silencio = 0
                 else:
@@ -260,7 +267,7 @@ def esperar_wake_word(oido):
                 if chunks_silencio >= max_chunks_silencio or len(buffer_frase) >= max_chunks_frase:
                     if chunks_voz >= min_chunks_voz:
                         audio_mem = _preparar_audio_memoria(buffer_frase)
-                        texto = oido.transcribir(audio_mem, prompt_extra=prompt_wake, modo_rapido=True)
+                        texto = oido.transcribir(audio_mem, prompt_extra=prompt_wake, modo_rapido=False)
                         if texto:
                             print(f"👂 [OÍDO]: {texto}", flush=True)
                             coincidencia = PATRON_WAKE_WORD.match(texto.strip())
